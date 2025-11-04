@@ -1,0 +1,411 @@
+
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Votação Blog Evereste</title>
+    <!-- Carrega Tailwind CSS para estilização -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        'evereste-blue': '#2563eb',
+                        'evereste-green': '#10b981',
+                        'evereste-purple': '#8b5cf6',
+                    },
+                }
+            }
+        }
+    </script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f7f9fb;
+        }
+        .vote-card {
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+            transition: transform 0.2s;
+        }
+        .radio-label:hover {
+            background-color: #f3f4f6;
+        }
+    </style>
+</head>
+<body>
+
+<div id="app" class="min-h-screen p-4 sm:p-8">
+    <!-- Título Principal -->
+    <header class="text-center mb-10">
+        <h1 class="text-4xl font-extrabold text-gray-900 mb-2">Votação Blog Evereste</h1>
+        <p class="text-lg text-gray-500">Escolha o tema mais relevante em cada categoria para o nosso próximo conteúdo.</p>
+        <p class="mt-4 p-2 bg-yellow-100 text-yellow-800 rounded-lg text-sm font-medium" id="user-info">
+            <svg class="animate-spin -ml-1 mr-3 h-5 w-5 text-yellow-600 inline" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+            </svg>
+            Carregando autenticação e votos...
+        </p>
+    </header>
+
+    <div id="voting-container" class="max-w-4xl mx-auto">
+        <!-- O conteúdo da votação será injetado aqui pelo JavaScript -->
+        <p id="loading-message" class="text-center text-gray-500 mt-10">Aguarde, carregando dados do Firestore...</p>
+    </div>
+
+    <!-- Mensagem de status (sucesso/erro) -->
+    <div id="status-message" class="fixed bottom-5 right-5 p-4 rounded-lg shadow-lg hidden"></div>
+
+    <div id="results-modal" class="fixed inset-0 bg-gray-600 bg-opacity-75 hidden items-center justify-center p-4">
+        <div class="bg-white rounded-xl p-6 w-full max-w-lg max-h-[90vh] overflow-y-auto">
+            <div class="flex justify-between items-center mb-4">
+                <h2 class="text-2xl font-bold text-gray-800">Resultados Atuais</h2>
+                <button onclick="closeModal()" class="text-gray-500 hover:text-gray-800 text-2xl font-bold">&times;</button>
+            </div>
+            <div id="results-content" class="space-y-6">
+                <!-- Resultados injetados aqui -->
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Firebase SDKs -->
+<script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, doc, onSnapshot, setDoc, updateDoc, increment, collection, writeBatch, getDoc, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    // --- Configurações Iniciais ---
+    const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+    const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+    
+    // Configurações do App
+    const app = initializeApp(firebaseConfig);
+    const db = getFirestore(app);
+    const auth = getAuth(app);
+    // setLogLevel('Debug'); // Descomente para ver logs detalhados do Firestore
+
+    // Variáveis de Estado Global
+    let currentUserId = null;
+    let isAuthReady = false;
+    let currentVotes = {}; // Votos agregados (de todos os usuários)
+    let userVotes = {}; // Votos do usuário atual
+    let totalVotes = 0;
+
+    // Definição das Categorias e Temas
+    const CATEGORIES = {
+        "Tecnologia e Inovação": [
+            "Inteligência Artificial e Impacto Social",
+            "Inclusão Digital e Equidade Tecnológica",
+            "Computação Quântica"
+        ],
+        "Ação Social": [
+            "Engajamento Comunitário e Inovação",
+            "Diversidade Inclusão no Ecossistema de Inovação",
+            "Voluntariado Tecnológico"
+        ],
+        "Sustentabilidade e COP30": [
+            "COP30 e o Futuro da Amazônia",
+            "Bioeconomia e Inovação Verde",
+            "Transição Energética e Inovação"
+        ]
+    };
+    
+    // --- Referências do Firestore ---
+    const PUBLIC_RESULTS_DOC_PATH = `artifacts/${appId}/public/data/votes/results`;
+    const getPrivateUserVoteDocPath = (uid) => `artifacts/${appId}/users/${uid}/votes/myVote`;
+
+    // --- Inicialização de Autenticação ---
+    async function initAuth() {
+        try {
+            if (initialAuthToken) {
+                await signInWithCustomToken(auth, initialAuthToken);
+            } else {
+                await signInAnonymously(auth);
+            }
+        } catch (error) {
+            console.error("Erro na autenticação:", error);
+            document.getElementById('user-info').textContent = 'Erro ao autenticar. Tente recarregar.';
+        }
+    }
+
+    onAuthStateChanged(auth, (user) => {
+        if (user) {
+            currentUserId = user.uid;
+            isAuthReady = true;
+            document.getElementById('user-info').innerHTML = `
+                Sessão ativa. ID de Usuário (para fins de debug): <span class="font-mono text-evereste-blue">${currentUserId}</span>
+            `;
+            console.log("Autenticação pronta. User ID:", currentUserId);
+            // Inicia o listener do Firestore apenas após a autenticação
+            setupFirestoreListeners();
+        } else {
+            console.log("Usuário deslogado/não autenticado.");
+        }
+    });
+
+    // --- Funções de UI e Renderização ---
+
+    function showStatus(message, isError = false) {
+        const statusEl = document.getElementById('status-message');
+        statusEl.textContent = message;
+        statusEl.className = `fixed bottom-5 right-5 p-4 rounded-lg shadow-xl ${isError ? 'bg-red-500 text-white' : 'bg-evereste-green text-white'} transition-all duration-300`;
+        statusEl.style.display = 'block';
+        setTimeout(() => {
+            statusEl.style.display = 'none';
+        }, 5000);
+    }
+
+    function renderVotingForm() {
+        const container = document.getElementById('voting-container');
+        let html = '';
+
+        Object.keys(CATEGORIES).forEach(category => {
+            const themes = CATEGORIES[category];
+            const categoryId = category.replace(/\s/g, '');
+            const userVoteForCategory = userVotes[category];
+
+            html += `
+                <div class="vote-card bg-white p-6 rounded-xl mb-8 border-t-4 border-evereste-blue">
+                    <h2 class="text-2xl font-bold text-gray-800 mb-4">${category}</h2>
+                    <div class="space-y-3">
+            `;
+            themes.forEach(theme => {
+                const themeId = `${categoryId}-${theme.replace(/\s/g, '').replace(/[^a-zA-Z0-9]/g, '')}`;
+                const isChecked = userVoteForCategory === theme;
+                
+                html += `
+                    <label for="${themeId}" class="radio-label flex items-center p-3 rounded-lg border cursor-pointer transition-colors ${isChecked ? 'border-evereste-blue bg-blue-50' : 'border-gray-200'}">
+                        <input type="radio" id="${themeId}" name="${categoryId}" value="${theme}" class="h-5 w-5 text-evereste-blue focus:ring-evereste-blue" ${isChecked ? 'checked' : ''}>
+                        <span class="ml-3 text-gray-700 font-medium">${theme}</span>
+                    </label>
+                `;
+            });
+
+            html += `
+                    </div>
+                </div>
+            `;
+        });
+
+        html += `
+            <div class="text-center mt-8">
+                <button id="submit-vote" class="w-full sm:w-auto px-8 py-3 bg-evereste-green text-white font-bold text-lg rounded-xl hover:bg-green-600 transition-colors focus:outline-none focus:ring-4 focus:ring-green-300 disabled:opacity-50" onclick="submitVote()" disabled>
+                    VOTAR E VER RESULTADOS
+                </button>
+                <button id="show-results-btn" class="w-full sm:w-auto ml-0 sm:ml-4 mt-4 sm:mt-0 px-8 py-3 bg-gray-500 text-white font-bold text-lg rounded-xl hover:bg-gray-600 transition-colors focus:outline-none focus:ring-4 focus:ring-gray-300" onclick="openModal()">
+                    VER RESULTADOS (sem votar)
+                </button>
+            </div>
+        `;
+        
+        container.innerHTML = html;
+        document.getElementById('submit-vote').disabled = !isAuthReady;
+    }
+    
+    function renderResults(votesData) {
+        const total = Object.values(votesData).flatMap(Object.values).reduce((a, b) => a + b, 0);
+        totalVotes = total;
+        const resultsContent = document.getElementById('results-content');
+        let html = '';
+        
+        const colors = ['bg-evereste-blue', 'bg-evereste-green', 'bg-evereste-purple', 'bg-red-500', 'bg-yellow-500', 'bg-indigo-500'];
+        let colorIndex = 0;
+
+        html += `<p class="text-center text-xl font-semibold text-gray-600 mb-6">Total de votos computados: <span class="text-evereste-blue font-bold">${total}</span></p>`;
+
+        Object.keys(CATEGORIES).forEach(category => {
+            const themeResults = votesData[category] || {};
+            
+            html += `
+                <div class="vote-card bg-gray-50 p-5 rounded-xl border-l-4 border-evereste-blue">
+                    <h3 class="text-xl font-bold text-gray-800 mb-4">${category}</h3>
+                    <div class="space-y-4">
+            `;
+            
+            CATEGORIES[category].forEach(theme => {
+                const count = themeResults[theme] || 0;
+                const percentage = total > 0 ? ((count / total) * 100).toFixed(1) : 0;
+                const barColor = colors[colorIndex++ % colors.length];
+
+                html += `
+                    <div>
+                        <div class="flex justify-between items-center mb-1">
+                            <span class="text-sm font-medium text-gray-700">${theme}</span>
+                            <span class="text-sm font-bold text-gray-800">${count} votos (${percentage}%)</span>
+                        </div>
+                        <div class="w-full bg-gray-200 rounded-full h-3">
+                            <div class="${barColor} h-3 rounded-full transition-all duration-700 ease-out" style="width: ${percentage}%;"></div>
+                        </div>
+                    </div>
+                `;
+            });
+
+            html += `
+                    </div>
+                </div>
+            `;
+        });
+
+        resultsContent.innerHTML = html;
+        if (document.getElementById('results-modal').classList.contains('flex')) {
+            // Re-render only if the modal is currently open
+            document.getElementById('results-modal').classList.remove('hidden');
+            document.getElementById('results-modal').classList.add('flex');
+        }
+    }
+
+    window.openModal = function() {
+        document.getElementById('results-modal').classList.remove('hidden');
+        document.getElementById('results-modal').classList.add('flex');
+    }
+
+    window.closeModal = function() {
+        document.getElementById('results-modal').classList.remove('flex');
+        document.getElementById('results-modal').classList.add('hidden');
+    }
+
+    // --- Funções do Firestore ---
+
+    function setupFirestoreListeners() {
+        if (!isAuthReady) {
+            console.error("Firestore não pronto: Autenticação pendente.");
+            return;
+        }
+
+        // Listener 1: Resultados Públicos (Agregados)
+        onSnapshot(doc(db, PUBLIC_RESULTS_DOC_PATH), (docSnap) => {
+            if (docSnap.exists()) {
+                currentVotes = docSnap.data();
+                console.log("Resultados Públicos Atualizados.");
+            } else {
+                console.log("Documento de resultados públicos não existe. Criando estrutura inicial.");
+                // Inicializa o documento se não existir
+                let initialData = {};
+                Object.keys(CATEGORIES).forEach(category => {
+                    initialData[category] = {};
+                    CATEGORIES[category].forEach(theme => {
+                        initialData[category][theme] = 0;
+                    });
+                });
+                setDoc(doc(db, PUBLIC_RESULTS_DOC_PATH), initialData).catch(e => console.error("Erro ao inicializar resultados:", e));
+            }
+            // Renderiza resultados na modal, independente do estado do voto do usuário
+            renderResults(currentVotes);
+            
+            // Remove a mensagem de carregamento, adicionando uma verificação de segurança para evitar o erro 'Cannot read properties of null (reading 'style')'
+            const loadingMessageEl = document.getElementById('loading-message');
+            if (loadingMessageEl) {
+                loadingMessageEl.style.display = 'none';
+            }
+
+        }, (error) => {
+            console.error("Erro ao ouvir resultados públicos:", error);
+            showStatus("Erro ao carregar resultados públicos.", true);
+        });
+
+        // Listener 2: Voto Privado do Usuário (Para pré-seleção)
+        onSnapshot(doc(db, getPrivateUserVoteDocPath(currentUserId)), (docSnap) => {
+            if (docSnap.exists()) {
+                userVotes = docSnap.data() || {};
+                console.log("Voto do usuário atualizado:", userVotes);
+            } else {
+                userVotes = {};
+                console.log("Usuário não votou ainda.");
+            }
+            renderVotingForm();
+            // Habilita o botão de voto após carregar o estado
+            document.getElementById('submit-vote').disabled = false;
+        }, (error) => {
+            console.error("Erro ao ouvir voto privado:", error);
+            showStatus("Erro ao carregar seu voto anterior.", true);
+            document.getElementById('submit-vote').disabled = false;
+        });
+    }
+
+    window.submitVote = async function() {
+        if (!isAuthReady) {
+            showStatus("Aguarde a autenticação antes de votar.", true);
+            return;
+        }
+
+        const newVotes = {};
+        let allCategoriesVoted = true;
+        
+        // 1. Coleta e validação dos novos votos
+        Object.keys(CATEGORIES).forEach(category => {
+            const categoryId = category.replace(/\s/g, '');
+            const selectedRadio = document.querySelector(`input[name="${categoryId}"]:checked`);
+            if (selectedRadio) {
+                newVotes[category] = selectedRadio.value;
+            } else {
+                allCategoriesVoted = false;
+            }
+        });
+
+        if (!allCategoriesVoted) {
+            showStatus("Por favor, selecione um tema em CADA categoria para votar.", true);
+            return;
+        }
+        
+        const batch = writeBatch(db);
+        let hasChanges = false;
+        
+        // 2. Determina as mudanças e constrói o batch
+        Object.keys(CATEGORIES).forEach(category => {
+            const oldTheme = userVotes[category];
+            const newTheme = newVotes[category];
+
+            if (oldTheme !== newTheme) {
+                hasChanges = true;
+                const publicDocRef = doc(db, PUBLIC_RESULTS_DOC_PATH);
+
+                // 2a. Decrementa o voto antigo (se houver)
+                if (oldTheme) {
+                    batch.update(publicDocRef, {
+                        [`${category}.${oldTheme}`]: increment(-1)
+                    });
+                    console.log(`Decrementando: ${category} - ${oldTheme}`);
+                }
+
+                // 2b. Incrementa o novo voto
+                batch.update(publicDocRef, {
+                    [`${category}.${newTheme}`]: increment(1)
+                });
+                console.log(`Incrementando: ${category} - ${newTheme}`);
+            }
+        });
+
+        // 3. Atualiza o voto privado do usuário
+        const userVoteDocRef = doc(db, getPrivateUserVoteDocPath(currentUserId));
+        batch.set(userVoteDocRef, newVotes);
+
+        // 4. Commit do batch
+        try {
+            document.getElementById('submit-vote').disabled = true;
+            document.getElementById('submit-vote').textContent = "Processando Voto...";
+            await batch.commit();
+
+            userVotes = newVotes; // Atualiza o estado local
+            renderVotingForm(); // Re-renderiza para mostrar as seleções atualizadas
+            showStatus("Seu voto foi registrado com sucesso!");
+            openModal(); // Abre a modal para mostrar os resultados atualizados
+
+        } catch (error) {
+            console.error("Erro ao processar o voto em lote:", error);
+            showStatus("Erro: Não foi possível registrar seu voto. Verifique o console.", true);
+        } finally {
+            document.getElementById('submit-vote').disabled = false;
+            document.getElementById('submit-vote').textContent = "VOTAR E VER RESULTADOS";
+        }
+    }
+
+    // Inicia a aplicação
+    initAuth();
+</script>
+
+</body>
+</html>
